@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Satellite Tracker (standalone)</title>
+  <!-- No-install version: open this file directly in a browser. -->
+  <script>window.CESIUM_BASE_URL = 'https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/';</script>
+  <script src="https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/Cesium.js"></script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cesium@1.124.0/Build/Cesium/Widgets/widgets.css" />
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; background: #000; }
+    #globe { position: absolute; inset: 0; }
+    #panel { position: absolute; top: 12px; left: 12px; width: 300px; max-height: calc(100% - 24px); overflow: auto; box-sizing: border-box;
+      padding: 14px 16px; border-radius: 10px; background: rgba(16,20,28,.88); color: #e6edf3; font-size: 14px; box-shadow: 0 4px 20px rgba(0,0,0,.5); z-index: 10; }
+    h1 { margin: 0 0 12px; font-size: 18px; }
+    h2 { margin: 0 0 8px; font-size: 16px; color: #ffd84f; }
+    .field { display: block; margin-bottom: 10px; }
+    .field > span { display: block; margin-bottom: 4px; font-size: 12px; color: #9aa7b4; text-transform: uppercase; letter-spacing: .04em; }
+    select, input { width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid #334; border-radius: 6px; background: #0b0f16; color: inherit; font: inherit; }
+    .search { position: relative; }
+    #results { position: absolute; left: 0; right: 0; margin: 2px 0 0; padding: 0; list-style: none; max-height: 300px; overflow: auto;
+      border: 1px solid #334; border-radius: 6px; background: #0b0f16; z-index: 20; }
+    #results li { padding: 6px 9px; cursor: pointer; }
+    #results li:hover { background: #1c2533; }
+    #results li.empty { color: #9aa7b4; cursor: default; }
+    #results small, #status, dt { color: #9aa7b4; }
+    #status { margin: 4px 0 0; font-size: 12px; }
+    #info { margin-top: 14px; padding-top: 12px; border-top: 1px solid #334; }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 12px; }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+    button { padding: 6px 10px; border: 1px solid #334; border-radius: 6px; background: #1c2533; color: inherit; font: inherit; cursor: pointer; }
+    button:hover { background: #263245; }
+  </style>
+</head>
+<body>
+  <div id="globe"></div>
+  <aside id="panel">
+    <h1>Satellite Tracker</h1>
+    <label class="field"><span>Group</span><select id="group"></select></label>
+    <label class="field search">
+      <span>Search</span>
+      <input id="search" type="search" placeholder="e.g. ISS, NOAA 19…" autocomplete="off" />
+      <ul id="results" hidden></ul>
+    </label>
+    <p id="status">Loading…</p>
+    <section id="info" hidden>
+      <h2 id="info-name"></h2>
+      <dl>
+        <dt>NORAD ID</dt><dd id="info-norad"></dd>
+        <dt>Altitude</dt><dd id="info-alt"></dd>
+        <dt>Speed</dt><dd id="info-speed"></dd>
+        <dt>Latitude</dt><dd id="info-lat"></dd>
+        <dt>Longitude</dt><dd id="info-lon"></dd>
+        <dt>Period</dt><dd id="info-period"></dd>
+      </dl>
+      <button id="info-close" type="button">Clear selection</button>
+    </section>
+  </aside>
+
+<script type="module">
+import * as satellite from 'https://esm.sh/satellite.js@6';
+
+// ---------- CelesTrak fetch + 2 h cache ----------
+const GROUPS = [
+  ['stations', 'Space stations'], ['visual', 'Brightest (visual)'], ['starlink', 'Starlink'], ['oneweb', 'OneWeb'],
+  ['gps-ops', 'GPS operational'], ['galileo', 'Galileo'], ['weather', 'Weather'], ['noaa', 'NOAA'],
+  ['geo', 'Geostationary'], ['science', 'Science'], ['last-30-days', 'Launched last 30 days'],
+];
+const TTL_MS = 2 * 60 * 60 * 1000;
+const FETCHED_AT = 'x-fetched-at';
+const urlFor = (g) => `https://celestrak.org/NORAD/elements/gp.php?GROUP=${encodeURIComponent(g)}&FORMAT=json`;
+
+async function openCache() {
+  try { return 'caches' in window ? await caches.open('celestrak-gp-v1') : null; } catch { return null; }
+}
+// Fallback store when the Cache API is unavailable (e.g. some browsers on file://).
+const memo = new Map();
+
+async function readCached(cache, key) {
+  if (!cache) return memo.get(key) ?? null;
+  const res = await cache.match(key);
+  if (!res) return null;
+  return { records: await res.json(), fetchedAt: new Date(Number(res.headers.get(FETCHED_AT)) || 0) };
+}
+
+async function fetchGroup(group) {
+  const key = urlFor(group);
+  const cache = await openCache();
+  const cached = await readCached(cache, key);
+  if (cached && Date.now() - cached.fetchedAt.getTime() < TTL_MS) return { ...cached, fromCache: true };
+  try {
+    const res = await fetch(key);
+    const text = await res.text();
+    if (!res.ok) throw new Error(`CelesTrak ${res.status}: ${text.slice(0, 200)}`);
+    let records;
+    try { records = JSON.parse(text); } catch { throw new Error(`CelesTrak: ${text.slice(0, 200)}`); }
+    if (!Array.isArray(records)) throw new Error('CelesTrak: unexpected response');
+    const fetchedAt = new Date();
+    if (cache) await cache.put(key, new Response(text, { headers: { 'content-type': 'application/json', [FETCHED_AT]: String(fetchedAt.getTime()) } }));
+    else memo.set(key, { records, fetchedAt });
+    return { records, fetchedAt, fromCache: false };
+  } catch (err) {
+    if (cached) return { ...cached, fromCache: true, stale: true };
+    throw err;
+  }
+}
+
+// ---------- propagation ----------
+function toSats(records) {
+  const out = [];
+  for (const r of records) {
+    try {
+      const satrec = satellite.json2satrec(r);
+      if (satrec.error) continue;
+      out.push({ name: r.OBJECT_NAME, noradId: Number(r.NORAD_CAT_ID), satrec, periodMin: (2 * Math.PI) / satrec.no });
+    } catch { /* skip */ }
+  }
+  return out;
+}
+function eciAt(sat, date) {
+  const pv = satellite.propagate(sat.satrec, date);
+  if (!pv || !pv.position || !pv.velocity) return null;
+  const { x, y, z } = pv.position;
+  return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? pv : null;
+}
+function stateAt(sat, date, gmst = satellite.gstime(date)) {
+  const pv = eciAt(sat, date);
+  if (!pv) return null;
+  const e = satellite.eciToEcf(pv.position, gmst);
+  const geo = satellite.eciToGeodetic(pv.position, gmst);
+  const v = pv.velocity;
+  return {
+    ecf: new Cesium.Cartesian3(e.x * 1000, e.y * 1000, e.z * 1000),
+    latDeg: satellite.degreesLat(geo.latitude), lonDeg: satellite.degreesLong(geo.longitude),
+    altKm: geo.height, speedKmS: Math.hypot(v.x, v.y, v.z),
+  };
+}
+// One full orbit, rotated into the Earth-fixed frame at the current GMST (a closed ellipse).
+function orbitPath(sat, date, samples = 180) {
+  const gmst = satellite.gstime(date);
+  const step = (sat.periodMin * 60000) / samples;
+  const pts = [];
+  for (let i = 0; i <= samples; i++) {
+    const pv = eciAt(sat, new Date(date.getTime() + i * step));
+    if (!pv) continue;
+    const p = satellite.eciToEcf(pv.position, gmst);
+    pts.push(new Cesium.Cartesian3(p.x * 1000, p.y * 1000, p.z * 1000));
+  }
+  return pts;
+}
+
+// ---------- globe (OSM imagery, no Ion) ----------
+Cesium.Ion.defaultAccessToken = '';
+const viewer = new Cesium.Viewer('globe', {
+  baseLayer: new Cesium.ImageryLayer(new Cesium.OpenStreetMapImageryProvider({ url: 'https://tile.openstreetmap.org/' })),
+  baseLayerPicker: false, geocoder: false, timeline: false, animation: false,
+  navigationHelpButton: false, fullscreenButton: false, infoBox: false, selectionIndicator: false,
+});
+const COLOR = Cesium.Color.fromCssColorString('#4fd1ff');
+const COLOR_SEL = Cesium.Color.fromCssColorString('#ffd84f');
+const orbitLines = viewer.scene.primitives.add(new Cesium.PolylineCollection());
+const points = viewer.scene.primitives.add(new Cesium.PointPrimitiveCollection());
+const labels = viewer.scene.primitives.add(new Cesium.LabelCollection());
+let pointByIndex = [];
+
+const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+handler.setInputAction((e) => {
+  const p = viewer.scene.pick(e.position);
+  if (Cesium.defined(p) && p.collection === points && typeof p.id === 'number') select(p.id);
+  else deselect();
+}, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+handler.setInputAction((e) => {
+  const p = viewer.scene.pick(e.endPosition);
+  viewer.canvas.style.cursor = Cesium.defined(p) && p.collection === points ? 'pointer' : '';
+}, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+// ---------- UI ----------
+const $ = (id) => document.getElementById(id);
+const groupSelect = $('group'), searchInput = $('search'), resultsList = $('results'), statusEl = $('status');
+let sats = [], selected = null, loadToken = 0;
+
+for (const [id, label] of GROUPS) groupSelect.add(new Option(label, id));
+const qGroup = new URLSearchParams(location.search).get('group');
+groupSelect.value = GROUPS.some(([id]) => id === qGroup) ? qGroup : 'stations';
+groupSelect.addEventListener('change', () => loadGroup(groupSelect.value));
+
+async function loadGroup(group) {
+  const token = ++loadToken;
+  statusEl.textContent = `Loading ${group}…`;
+  groupSelect.disabled = true;
+  try {
+    const data = await fetchGroup(group);
+    if (token !== loadToken) return;
+    sats = toSats(data.records);
+    deselect();
+    points.removeAll();
+    pointByIndex = sats.map((_, i) => points.add({
+      id: i, position: Cesium.Cartesian3.ZERO, pixelSize: 5, color: COLOR,
+      outlineColor: Cesium.Color.BLACK, outlineWidth: 1,
+      scaleByDistance: new Cesium.NearFarScalar(1e6, 1.6, 4e7, 0.7), show: false,
+    }));
+    tick();
+    const age = Math.round((Date.now() - data.fetchedAt.getTime()) / 60000);
+    statusEl.textContent = `${sats.length} satellites · ` + (data.fromCache ? `cached ${age} min ago` : 'fresh from CelesTrak')
+      + (data.stale ? ' (stale — CelesTrak unavailable)' : '');
+  } catch (err) {
+    if (token !== loadToken) return;
+    console.error(err);
+    statusEl.textContent = `Failed to load ${group}: ${err.message}`;
+  } finally {
+    if (token === loadToken) groupSelect.disabled = false;
+  }
+}
+
+function select(i, fly = false) {
+  if (!sats[i]) return;
+  deselect();
+  selected = i;
+  const pt = pointByIndex[i];
+  pt.color = COLOR_SEL; pt.pixelSize = 10;
+  labels.add({
+    position: pt.position, text: sats[i].name, font: '14px sans-serif', fillColor: Cesium.Color.WHITE,
+    outlineColor: Cesium.Color.BLACK, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+    verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -12),
+  });
+  $('info').hidden = false;
+  $('info-name').textContent = sats[i].name;
+  $('info-norad').textContent = sats[i].noradId;
+  $('info-period').textContent = `${sats[i].periodMin.toFixed(1)} min`;
+  updateSelected(new Date());
+  if (fly) {
+    const s = stateAt(sats[i], new Date());
+    if (s) {
+      const dest = Cesium.Cartesian3.multiplyByScalar(Cesium.Cartesian3.normalize(s.ecf, new Cesium.Cartesian3()),
+        Cesium.Cartesian3.magnitude(s.ecf) + 1.2e7, new Cesium.Cartesian3());
+      viewer.camera.flyTo({ destination: dest, duration: 1.5 });
+    }
+  }
+}
+function deselect() {
+  const pt = pointByIndex[selected];
+  if (pt) { pt.color = COLOR; pt.pixelSize = 5; }
+  selected = null;
+  labels.removeAll(); orbitLines.removeAll();
+  $('info').hidden = true;
+}
+$('info-close').addEventListener('click', deselect);
+
+function updateSelected(now) {
+  if (selected === null) return;
+  const s = stateAt(sats[selected], now);
+  orbitLines.removeAll();
+  if (!s) { for (const id of ['info-alt', 'info-speed', 'info-lat', 'info-lon']) $(id).textContent = '—'; return; }
+  $('info-alt').textContent = `${s.altKm.toFixed(1)} km`;
+  $('info-speed').textContent = `${s.speedKmS.toFixed(3)} km/s (${Math.round(s.speedKmS * 3600).toLocaleString()} km/h)`;
+  $('info-lat').textContent = `${Math.abs(s.latDeg).toFixed(4)}° ${s.latDeg >= 0 ? 'N' : 'S'}`;
+  $('info-lon').textContent = `${Math.abs(s.lonDeg).toFixed(4)}° ${s.lonDeg >= 0 ? 'E' : 'W'}`;
+  const path = orbitPath(sats[selected], now);
+  if (path.length > 1) orbitLines.add({
+    positions: path, width: 2,
+    material: Cesium.Material.fromType('Color', { color: COLOR_SEL.withAlpha(0.8) }),
+  });
+}
+
+// search
+function renderResults() {
+  const q = searchInput.value.trim().toLowerCase();
+  resultsList.replaceChildren();
+  if (!q) { resultsList.hidden = true; return; }
+  const matches = [];
+  for (let i = 0; i < sats.length && matches.length < 25; i++)
+    if (sats[i].name.toLowerCase().includes(q) || String(sats[i].noradId) === q) matches.push(i);
+  if (!matches.length) {
+    const li = document.createElement('li'); li.className = 'empty'; li.textContent = 'No matches in this group'; resultsList.append(li);
+  }
+  for (const i of matches) {
+    const li = document.createElement('li');
+    li.textContent = sats[i].name;
+    const small = document.createElement('small'); small.textContent = ` #${sats[i].noradId}`; li.append(small);
+    li.addEventListener('mousedown', (e) => { e.preventDefault(); pick(i); });
+    resultsList.append(li);
+  }
+  resultsList.hidden = false;
+}
+function pick(i) { searchInput.value = sats[i].name; resultsList.hidden = true; select(i, true); }
+searchInput.addEventListener('input', renderResults);
+searchInput.addEventListener('focus', renderResults);
+searchInput.addEventListener('blur', () => (resultsList.hidden = true));
+searchInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') resultsList.querySelector('li:not(.empty)')?.dispatchEvent(new MouseEvent('mousedown'));
+  else if (e.key === 'Escape') resultsList.hidden = true;
+});
+
+// 1 Hz propagation loop
+function tick() {
+  const now = new Date();
+  const gmst = satellite.gstime(now);
+  for (let i = 0; i < sats.length; i++) {
+    const s = stateAt(sats[i], now, gmst);
+    const pt = pointByIndex[i];
+    if (!s) { pt.show = false; continue; }
+    pt.position = s.ecf; pt.show = true;
+    if (i === selected && labels.length) labels.get(0).position = s.ecf;
+  }
+  updateSelected(now);
+}
+setInterval(tick, 1000);
+loadGroup(groupSelect.value);
+</script>
+</body>
+</html>
