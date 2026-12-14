@@ -10,4 +10,4 @@
 - Implement propagate.ts for satellite state calculations and orbital path generation
 - Add style.css for basic styling of the application
 - Configure TypeScript with tsconfig.json for strict type checking
-- Set up Vite configuration in vite.config.ts for development and production builds
+- Set up Vite configuration in vite.config.ts for development & production builds
