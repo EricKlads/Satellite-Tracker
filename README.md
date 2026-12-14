@@ -11,3 +11,4 @@
 - Add style.css for basic styling of the application
 - Configure TypeScript with tsconfig.json for strict type checking
 - Set up Vite configuration in vite.config.ts for development & production builds
+Check
