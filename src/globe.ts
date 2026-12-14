@@ -50,6 +50,8 @@ export class Globe {
       fullscreenButton: false,
       infoBox: false,
       selectionIndicator: false,
+      // Accept software/low-power WebGL instead of refusing to start.
+      contextOptions: { webgl: { failIfMajorPerformanceCaveat: false, powerPreference: 'default' } },
     });
     this.viewer.scene.globe.enableLighting = false;
 
