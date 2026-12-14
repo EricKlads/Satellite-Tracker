@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Satellite Tracker</title>
+  </head>
+  <body>
+    <div id="globe"></div>
+
+    <aside id="panel">
+      <h1>Satellite Tracker</h1>
+
+      <label class="field">
+        <span>Group</span>
+        <select id="group"></select>
+      </label>
+
+      <label class="field search">
+        <span>Search</span>
+        <input id="search" type="search" placeholder="e.g. ISS, NOAA 19…" autocomplete="off" />
+        <ul id="results" hidden></ul>
+      </label>
+
+      <p id="status">Loading…</p>
+
+      <section id="info" hidden>
+        <h2 id="info-name"></h2>
+        <dl>
+          <dt>NORAD ID</dt><dd id="info-norad"></dd>
+          <dt>Altitude</dt><dd id="info-alt"></dd>
+          <dt>Speed</dt><dd id="info-speed"></dd>
+          <dt>Latitude</dt><dd id="info-lat"></dd>
+          <dt>Longitude</dt><dd id="info-lon"></dd>
+          <dt>Period</dt><dd id="info-period"></dd>
+        </dl>
+        <button id="info-close" type="button">Clear selection</button>
+      </section>
+    </aside>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
